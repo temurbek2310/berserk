@@ -1,8 +1,8 @@
 export interface Line { who: string; text: string }
 
 export const INTRO = [
-  "Fort Carrow kept forty lamps burning on the drowned moor, so the dead could find their way out of it.",
-  "On the longest night of the year a stranger came up the causeway, asking to buy tallow.",
+  "Fort Carrow kept forty lamps burning in the red wood, so the dead could find their way out of it.",
+  "On the longest night of the year a stranger came up the forest road, asking to buy tallow.",
   "The captain said we had none to sell. The stranger looked along the wall, at all of us, and began to count.",
   "Ilse Corrow woke three nights later, under the others.",
 ];
@@ -47,14 +47,14 @@ export const TAGS = [
 export const ENDINGS = {
   snuff: [
     "Ilse went along the wall with wet fingers, and said each name before she put it out.",
-    "By the thirty-ninth it was fully dark. For the first time in three nights, nothing on the moor was moving.",
-    "Then she went down to the causeway, and lit the first lamp.",
+    "By the thirty-ninth it was fully dark. For the first time in three nights, nothing in the wood was moving.",
+    "Then she went down to the road, and lit the first lamp.",
   ],
   carry: [
     "Ilse could not do it. She took a light from every one of them, and the wax closed over her hand like a glove.",
     "Thirty-nine voices, warm behind her ribs. They were glad of the company. They were so very hungry.",
-    "She went down to the causeway. Far across the water, someone else's windows were lit.",
+    "She went down to the road. Far off between the trees, someone else's windows were lit.",
   ],
 };
 export const TAG_NOTE = (n: number) =>
-  n === 4 ? "She carried every name home." : n ? `She carried ${n} of 4 names home. The moor kept the rest.` : "She could not bring back a single name.";
+  n === 4 ? "She carried every name home." : n ? `She carried ${n} of 4 names home. The wood kept the rest.` : "She could not bring back a single name.";
