@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 // The game needs WebGPU/WebGL and Web Audio, so it only ever runs in the browser.
 const GameView = dynamic(() => import("./game-view"), {
   ssr: false,
-  loading: () => <div className="screen"><p className="loading">Raising the moor</p></div>,
+  loading: () => <div className="screen"><p className="loading">Waking the wood</p></div>,
 });
 
 export default function GameLoader() {

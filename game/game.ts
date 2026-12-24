@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { color, float, mix, pass, screenUV, smoothstep, time, uniform, vec3, vec4, hash, screenCoordinate, uv } from "three/tsl";
+import { color, float, mix, pass, screenUV, smoothstep, time, uniform, vec2, vec3, vec4, hash, screenCoordinate, screenSize, uv } from "three/tsl";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import { GameAudio, type Mood } from "./audio";
 import { flames, makeChandler, makeCreeper, makeIlse, makeSnuffer, makeTallowman, type Actor } from "./characters";
@@ -107,6 +107,9 @@ export class Game {
   private burnFx = uniform(0);
   private fade = uniform(0);
   private fadeTo = 1;
+  /** Render scale; drops a step whenever the frame rate stays low. */
+  private detail = 1;
+  private slow = 0;
   input: Input;
   audio = new GameAudio();
   private world!: World;
@@ -178,7 +181,7 @@ export class Game {
     if (this.disposed) return;
     const R = this.renderer;
     R.toneMapping = THREE.ACESFilmicToneMapping;
-    R.toneMappingExposure = 1.25;
+    R.toneMappingExposure = 1.45;
     R.shadowMap.enabled = true;
     R.shadowMap.type = THREE.PCFShadowMap;
     this.world = new World(this.scene, true);
@@ -190,15 +193,20 @@ export class Game {
     this.spawnFoes(0);
 
     const sp = pass(this.scene, this.cam), tex = sp.getTextureNode("output");
-    const glow = bloom(tex, 1, 0.55, 0.85);
+    const glow = bloom(tex, 1, 0.3, 1);
     const d = screenUV.sub(0.5).length();
-    const vig = smoothstep(0.95, 0.28, d);
-    const grain = hash(screenCoordinate.x.add(screenCoordinate.y.mul(1913)).add(time.mul(60).floor().mul(77))).sub(0.5).mul(0.035);
-    let c = tex.rgb.add(glow.rgb.mul(this.bloomStrength));
+    const vig = smoothstep(1.05, 0.4, d);
+    const grain = hash(screenCoordinate.x.add(screenCoordinate.y.mul(1913)).add(time.mul(60).floor().mul(77))).sub(0.5).mul(0.014);
+    // Sharpen: push each pixel away from the average of its neighbours.
+    const px = vec2(1).div(screenSize), at = (x: number, y: number) => tex.sample(screenUV.add(px.mul(vec2(x, y)))).rgb;
+    const soft = at(1, 0).add(at(-1, 0)).add(at(0, 1)).add(at(0, -1)).mul(0.25);
+    let c = tex.rgb.add(tex.rgb.sub(soft).mul(0.55).clamp(-0.1, 0.1)).max(0).add(glow.rgb.mul(this.bloomStrength));
     // Cold shadows, warm lights; hurt and burning bleed in from the edges.
     const l = c.dot(vec3(0.3, 0.59, 0.11));
     c = c.mul(mix(vec3(0.86, 1.0, 1.08), vec3(1.05, 1, 0.94), smoothstep(0, 0.5, l)));
-    c = c.mul(vig.mul(0.75).add(0.25));
+    // Richer colour, deeper blacks, brighter lights.
+    c = mix(vec3(l), c, 1.28).max(0).mul(smoothstep(0, 0.3, l).mul(0.45).add(0.75));
+    c = c.mul(vig.mul(0.45).add(0.55));
     c = c.add(color(0xff5a10).mul(smoothstep(0.32, 0.85, d)).mul(this.burnFx).mul(float(0.55)));
     c = mix(c, c.mul(vec3(1.3, 0.35, 0.25)), this.hurtFx.mul(smoothstep(0.1, 0.7, d)));
     this.pipeline = new THREE.RenderPipeline(R);
@@ -238,9 +246,17 @@ export class Game {
     const w = innerWidth, h = innerHeight;
     this.cam.aspect = w / h;
     this.cam.updateProjectionMatrix();
-    this.renderer.setPixelRatio(this.settings.light ? 0.7 : Math.min(devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio((this.settings.light ? 0.85 : Math.min(devicePixelRatio, 2)) * this.detail);
     this.renderer.setSize(w, h, false);
   };
+  /** Sharp by default, but smoothness wins if the graphics card cannot keep up. */
+  private adapt() {
+    this.slow = this.ui.fps < (this.settings.light ? 24 : 42) && !document.hidden ? this.slow + 1 : 0;
+    if (this.slow < 3 || this.detail < 0.65) return;
+    this.slow = 0;
+    this.detail -= 0.15;
+    this.resize();
+  }
   private onLock = () => {
     if (!document.pointerLockElement && this.ui.phase === "play" && !this.ui.pad) this.pause();
   };
@@ -358,7 +374,7 @@ export class Game {
       f.yaw = Math.random() * 6;
       this.foes.push(f);
     };
-    // the causeway
+    // the forest road
     add("tallow", 1.2, -17, 0, 9); add("tallow", 3.6, -31, 0); add("tallow", 0.4, -34, 0); add("creeper", -2, -36, 0, 13);
     add("creeper", -3, -47, 0, 14); add("creeper", -1, -49, 0, 14); add("tallow", 0.6, -53, 0, 12);
     // Carrow yard
@@ -1049,7 +1065,7 @@ export class Game {
     if (Math.random() < raw * 38) {
       this.v.set(this.cam.position.x + (Math.random() - 0.5) * 18, this.cam.position.y + Math.random() * 5 - 0.5, this.cam.position.z + (Math.random() - 0.5) * 18);
       const hot = this.cam.position.z < -66;
-      this.fx.emit(this.v, { n: 1, color: hot && Math.random() < 0.5 ? AMBER : 0x9ab0b4, speed: 0.4, up: hot ? 0.35 : -0.25, size: 0.022, life: 4, drag: 0.1, power: hot ? 3 : 0.8 });
+      this.fx.emit(this.v, { n: 1, color: hot && Math.random() < 0.5 ? AMBER : 0x8fe0c0, speed: 0.4, up: hot ? 0.35 : -0.25, size: 0.022, life: 4, drag: 0.1, power: hot ? 3 : 0.8 });
     }
     this.narrative(dt);
     this.camera(raw);
@@ -1087,7 +1103,7 @@ export class Game {
     this.last = ms;
     this.frames++;
     this.frameT += raw;
-    if (this.frameT > 1) { this.set({ fps: Math.round(this.frames / this.frameT) }); this.frames = this.frameT = 0; }
+    if (this.frameT > 1) { this.set({ fps: Math.round(this.frames / this.frameT) }); this.adapt(); this.frames = this.frameT = 0; }
     this.step(raw);
     this.render();
   };

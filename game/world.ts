@@ -1,30 +1,15 @@
 import * as THREE from "three/webgpu";
-import { color, float, mix, mx_fractal_noise_float, mx_noise_float, normalWorld, positionLocal, positionWorld, positionWorldDirection, sin, smoothstep, time, uv, vec2, vec3, vertexColor } from "three/tsl";
+import { bumpMap, color, float, mix, mx_fractal_noise_float, mx_noise_float, normalWorld, positionWorld, positionWorldDirection, sin, smoothstep, texture as sample, time, uv, vec2, vec3, vertexColor } from "three/tsl";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { candleSoldierGeometry, flames, waxMaterial } from "./characters";
 import { flameGeo } from "./fx";
+import { buildForest, type Forest } from "./forest";
+import { GATE_Z, POOL_Y, groundY, pathX, rng, sm } from "./terrain";
+
+export { GATE_Z, groundY, pathX };
 
 export const ARENA = { x: 0, z: -176, r: 21 };
-export const GATE_Z = -64, YARD_END = -106, HALL_END = -146;
-
-/** Small seeded generator so the moor looks the same every visit. */
-function rng(a: number) {
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-const sm = THREE.MathUtils.smoothstep;
-/** Centre line of the causeway as it winds towards the fort. */
-export const pathX = (z: number) => Math.sin(z * 0.085) * 5 * sm(z, -60, -42) * (1 - sm(z, -8, 4));
-
-export function groundY(x: number, z: number) {
-  if (z < GATE_Z + 3) return 0;
-  const d = Math.abs(x - pathX(z)), edge = sm(d, 5.5, 13) * sm(z, GATE_Z + 3, GATE_Z + 9);
-  return -edge * 1.1 + Math.sin(x * 0.7) * Math.cos(z * 0.55) * 0.07 * (1 - edge) + Math.sin(x * 0.31 + z * 0.23) * 0.5 * edge;
-}
+export const YARD_END = -106, HALL_END = -146;
 
 interface Box { x0: number; x1: number; z0: number; z1: number; on: boolean; tall: boolean }
 interface Circle { x: number; z: number; r: number }
@@ -70,6 +55,32 @@ function masonry(rows: number, cols: number, tint: [number, number, number], see
   return { map: texture(512, draw(false)), bumpMap: texture(512, draw(true), false) };
 }
 
+/** Air colour changes with the story: cold in the wood, warmer the nearer the Chandler is. */
+const HAZE = { wood: 0x17404f, fort: 0x1c3038, arena: 0x33201a };
+
+/** Packed earth: pebbles, grit and cracks. The same strokes drive colour and relief. */
+function earth(bump: boolean) {
+  return texture(1024, (g, s) => {
+    const r = rng(33);
+    g.fillStyle = bump ? "#666" : "#8c8c8c";
+    g.fillRect(0, 0, s, s);
+    const blob = (x: number, y: number, q: number, a: number, k: number, fill: string) => {
+      g.fillStyle = fill;
+      for (const dx of [0, s, -s]) for (const dy of [0, s, -s]) {
+        if (x + dx < -q || x + dx > s + q || y + dy < -q || y + dy > s + q) continue;
+        g.beginPath(); g.ellipse(x + dx, y + dy, q, q * k, a, 0, 6.283); g.fill();
+      }
+    };
+    for (let i = 0; i < 15000; i++) { const v = r(); blob(r() * s, r() * s, 0.8 + r() * 2.6, r() * 3, 0.6 + r() * 0.4, v > 0.5 ? `rgba(255,255,255,${0.1 + r() * 0.25})` : `rgba(0,0,0,${0.15 + r() * 0.4})`); }
+    for (let i = 0; i < 900; i++) {
+      const x = r() * s, y = r() * s, q = 3 + r() * r() * 17, a = r() * 3, k = 0.6 + r() * 0.35, v = Math.round(110 + r() * 125);
+      blob(x + 1.5, y + 2.5, q * 1.14, a, k, "rgba(0,0,0,.6)");
+      blob(x, y, q, a, k, `rgb(${v},${v},${v})`);
+      blob(x - q * 0.2, y - q * 0.2, q * 0.6, a, k, "rgba(255,255,255,.14)");
+    }
+  }, !bump);
+}
+
 export class World {
   boxes: Box[] = [];
   circles: Circle[] = [];
@@ -89,12 +100,14 @@ export class World {
   private flameAt: { p: THREE.Vector3; s: number }[] = [];
   private r = rng(77);
   private seen = new THREE.Vector3();
+  private forest!: Forest;
+  private haze = new THREE.Color();
 
   constructor(private scene: THREE.Scene, high: boolean) {
-    scene.fog = new THREE.FogExp2(0x16232b, 0.021);
+    scene.fog = new THREE.FogExp2(HAZE.wood, 0.015);
     this.sky();
-    scene.add(new THREE.HemisphereLight(0x5d7f92, 0x1c1813, 0.85));
-    this.moon = new THREE.DirectionalLight(0xa9cbe0, 2.6);
+    scene.add(new THREE.HemisphereLight(0x6fa6c4, 0x2a2418, 1.25));
+    this.moon = new THREE.DirectionalLight(0xb4dcf4, 3.3);
     this.moon.castShadow = high;
     this.moon.shadow.mapSize.set(2048, 2048);
     const c = this.moon.shadow.camera;
@@ -109,7 +122,7 @@ export class World {
     }
     this.ground();
     this.water();
-    this.moor(high);
+    this.woods(high);
     this.fort();
     this.hall();
     this.arena();
@@ -201,11 +214,11 @@ export class World {
     const p = d.xz.div(up.add(0.16)).mul(1.1).add(vec2(time.mul(0.006), time.mul(0.003)));
     const cloud = smoothstep(-0.15, 0.7, mx_fractal_noise_float(p, 4));
     const moonDir = vec3(-0.42, 0.42, -0.8).normalize(), md = d.dot(moonDir);
-    const base = mix(color(0x1a2a32), color(0x060b12), smoothstep(0, 0.6, up));
+    const base = mix(color(0x1f5468), color(0x070c1e), smoothstep(0, 0.6, up));
     const halo = md.max(0).pow(14).mul(0.32);
-    const disc = smoothstep(0.9982, 0.9986, md).mul(cloud.mul(0.6).oneMinus());
-    this.scene.backgroundNode = base.add(color(0x3d5560).mul(cloud).mul(halo.mul(3).add(0.22)))
-      .add(color(0x9fc4d2).mul(halo)).add(color(0xe6f2ee).mul(disc).mul(1.6))
+    const disc = smoothstep(0.9976, 0.998, md).mul(cloud.mul(0.6).oneMinus());
+    this.scene.backgroundNode = base.add(color(0x4a7f96).mul(cloud).mul(halo.mul(3).add(0.22)))
+      .add(color(0x8fd0ea).mul(halo)).add(color(0xe6f2ee).mul(disc).mul(1.6))
       // a sick amber glow above the fort's chimneys
       .add(color(0xff7a2a).mul(vec3(0, 0.05, -1).normalize().dot(d).max(0).pow(22)).mul(0.22));
 
@@ -223,8 +236,8 @@ export class World {
   }
 
   private ground() {
-    const g = new THREE.PlaneGeometry(150, 110, 170, 130);
-    g.rotateX(-Math.PI / 2).translate(0, 0, -20);
+    const g = new THREE.PlaneGeometry(150, 130, 190, 164);
+    g.rotateX(-Math.PI / 2).translate(0, 0, -10);
     const a = g.attributes.position as THREE.BufferAttribute, c = new Float32Array(a.count * 3);
     for (let i = 0; i < a.count; i++) {
       const x = a.getX(i), z = a.getZ(i);
@@ -235,10 +248,10 @@ export class World {
     g.computeVertexNormals();
     const m = new THREE.MeshStandardNodeMaterial();
     const n = mx_fractal_noise_float(positionWorld.xz.mul(0.8), 3).mul(0.5).add(0.5), fine = mx_noise_float(positionWorld.xz.mul(7)).mul(0.5).add(0.5);
-    const mud = mix(color(0x15130f), color(0x33302a), n), path = mix(color(0x3a3a35), color(0x6a6a62), fine);
-    const salt = smoothstep(0.62, 0.8, n).mul(0.4);
-    m.colorNode = mix(mud, path, vertexColor().r.mul(fine.mul(0.6).add(0.4))).add(vec3(salt)).mul(fine.mul(0.4).add(0.75));
-    m.roughnessNode = float(0.98).sub(smoothstep(0.55, 0.25, n).mul(0.72));
+    const mud = mix(color(0x1a1512), color(0x2f4a22), smoothstep(0.35, 0.7, n)), path = mix(color(0x2e2622), color(0x64584e), fine);
+    m.colorNode = mix(mud, path, vertexColor().r.mul(fine.mul(0.6).add(0.4))).mul(fine.mul(0.3).add(0.8)).mul(sample(earth(false), positionWorld.xz.mul(0.34)).r.mul(1.9).add(0.05));
+    m.normalNode = bumpMap(sample(earth(true), positionWorld.xz.mul(0.34)), float(5));
+    m.roughnessNode = float(1).sub(smoothstep(0.42, 0.2, n).mul(0.5));
     const mesh = new THREE.Mesh(g, m);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
@@ -256,40 +269,32 @@ export class World {
   }
 
   private water() {
-    const m = new THREE.MeshStandardNodeMaterial({ color: 0x06100f, metalness: 0.3 });
+    const m = new THREE.MeshStandardNodeMaterial({ color: 0x04090c, metalness: 0.35 });
     const p = positionWorld.xz, t = time.mul(0.35);
     const w = mx_noise_float(vec3(p.mul(1.4), t)).mul(0.5).add(mx_noise_float(vec3(p.mul(5), t.mul(2))).mul(0.2));
     m.roughnessNode = float(0.09).add(w.abs().mul(0.25));
-    m.emissiveNode = color(0x18323a).mul(smoothstep(0.24, 0.4, w)).mul(0.35);
+    m.emissiveNode = color(0x2c7a90).mul(smoothstep(0.24, 0.4, w)).mul(0.4);
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(420, 260), m);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(0, -0.62, 40);
+    mesh.position.set(0, POOL_Y, 69);
     this.scene.add(mesh);
   }
 
-  private moor(high: boolean) {
-    const r = this.r, N = high ? 15000 : 5000;
-    const blade = new THREE.PlaneGeometry(0.026, 1, 1, 4).translate(0, 0.5, 0), a = blade.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < a.count; i++) a.setX(i, a.getX(i) * (1.05 - a.getY(i)));
-    const mat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide, roughness: 0.95 });
-    const h = uv().y;
-    const gust = sin(time.mul(1.3).add(positionLocal.x.mul(0.35)).add(positionLocal.z.mul(0.22))).mul(0.2).add(sin(time.mul(3.7).add(positionLocal.x.mul(2))).mul(0.05)).add(0.12);
-    mat.positionNode = positionLocal.add(vec3(gust.mul(h).mul(h), 0, gust.mul(0.5).mul(h).mul(h)));
-    mat.colorNode = mix(color(0x14160f), color(0x8a8562), h.mul(h));
-    const reeds = new THREE.InstancedMesh(blade, mat, N), d = new THREE.Object3D();
-    for (let i = 0; i < N; i++) {
-      const z = 14 - r() * 72, side = r() < 0.5 ? -1 : 1, off = 2.9 + r() ** 1.7 * 24;
-      const x = pathX(z) + side * off, y = groundY(x, z);
-      d.position.set(x, y - 0.05, z);
-      d.rotation.set((r() - 0.5) * 0.35, r() * 6.28, (r() - 0.5) * 0.35);
-      const s = 0.35 + r() * 0.75 + sm(off, 4, 9) * 0.6;
-      d.scale.set(1 + r(), s, 1);
-      d.updateMatrix();
-      reeds.setMatrixAt(i, d.matrix);
+  private woods(high: boolean) {
+    const r = this.r;
+    this.forest = buildForest(this.scene, high);
+    for (const t of this.forest.trunks) this.circles.push(t);
+    // Someone has hung lights from the Leaning Gate.
+    for (const h of this.forest.hooks) {
+      const y = h.y - 1.5 - r() * 0.8;
+      this.cyl(this.iron, h.x, y + 0.3, h.z, 0.01, 0.01, h.y - y - 0.3, 4);
+      this.put(this.iron, new THREE.ConeGeometry(0.2, 0.16, 6), h.x, y + 0.34, h.z);
+      for (let i = 0; i < 6; i++) this.cyl(this.iron, h.x + Math.cos(i * 1.047) * 0.14, y - 0.04, h.z + Math.sin(i * 1.047) * 0.14, 0.01, 0.01, 0.32, 4);
+      this.cyl(this.iron, h.x, y - 0.08, h.z, 0.16, 0.12, 0.05, 6);
+      this.candle(h.x, y - 0.03, h.z, 0.12, 0.05);
     }
-    reeds.receiveShadow = true;
-    reeds.frustumCulled = false;
-    this.scene.add(reeds);
+    this.light(pathX(-49), 3.6, -48, 34);
+    for (const s of [-1, 1]) this.cluster(pathX(-49) + s * 4.3, groundY(pathX(-49) + s * 4.3, -48.4), -48.4, 13, 0.7);
 
     // The forty lamps of Carrow, all of them out.
     for (let i = 0; i < 9; i++) {
@@ -302,6 +307,7 @@ export class World {
     }
     for (let i = 0; i < 34; i++) {
       const z = 8 - r() * 62, s = r() < 0.5 ? -1 : 1, x = pathX(z) + s * (4.6 + r() * 11), y = groundY(x, z);
+      if (this.forest.trunks.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + 0.7)) continue;
       if (i % 3) this.headstone(x, y - 0.25, z, 0.5 + r() * 0.2, 0.85 + r() * 0.6, { ry: r() - 0.5, rz: (r() - 0.5) * 0.5, rx: (r() - 0.5) * 0.3 });
       else this.tree(x, y - 0.2, z, 2.6 + r() * 2.4);
       if (Math.abs(x - pathX(z)) < 7.5) this.circles.push({ x, z, r: 0.35 });
@@ -375,7 +381,7 @@ export class World {
     const G = GATE_Z;
     for (const s of [-1, 1]) {
       this.wallRun(s * 14.5, G, 21, 2.4, 8.5);
-      // The curtain wall runs on into the fog, stepping down as it sinks into the marsh.
+      // The curtain wall runs on into the fog, stepping down as it is lost among the trees.
       for (let i = 0; i < 4; i++) this.box(this.stone, s * (31 + i * 13), -1.5, G - 1 - i * 2, 14, 9 - i * 1.6, 2.6);
       this.cyl(this.stone, s * 38, -1.5, G - 2, 2.6, 3.1, 11.5, 14);
       this.cyl(this.stone, s * 5.4, 0, G + 0.4, 2.5, 3, 13, 14);
@@ -515,19 +521,19 @@ export class World {
     const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
     const p = positionWorld.xz.mul(0.13).add(vec2(time.mul(0.05), time.mul(0.02)));
     const e = uv().sub(0.5).length().mul(2);
-    m.colorNode = color(0x3c5560);
-    m.opacityNode = smoothstep(-0.1, 0.75, mx_fractal_noise_float(vec3(p, positionWorld.y), 3)).mul(smoothstep(1, 0.3, e)).mul(0.34);
+    m.colorNode = color(0x4d93a8);
+    m.opacityNode = smoothstep(-0.1, 0.75, mx_fractal_noise_float(vec3(p, positionWorld.y), 3)).mul(smoothstep(1, 0.3, e)).mul(0.13);
     m.fog = false;
     for (let i = 0; i < 6; i++) {
       const q = new THREE.Mesh(new THREE.PlaneGeometry(64, 64), m);
       q.rotation.x = -Math.PI / 2;
-      q.position.set(0, 0.25 + (i % 3) * 0.35, 4 - Math.floor(i / 3) * 44);
+      q.position.set(0, 0.12 + (i % 3) * 0.2, 4 - Math.floor(i / 3) * 44);
       this.scene.add(q);
     }
   }
 
   // ---- queries ----
-  /** Pushes a body out of walls and keeps it on the causeway. */
+  /** Pushes a body out of walls and keeps it near the road. */
   collide(p: THREE.Vector3, r: number) {
     for (const b of this.boxes) {
       if (!b.on || p.x < b.x0 - r || p.x > b.x1 + r || p.z < b.z0 - r || p.z > b.z1 + r) continue;
@@ -555,6 +561,7 @@ export class World {
       const x = from.x + dir.x * d, y = from.y + dir.y * d, z = from.z + dir.z * d;
       if (y < groundY(x, z) + 0.25) return Math.max(0.8, d - 0.2);
       if (z < HALL_END - 4 && Math.hypot(x - ARENA.x, z - ARENA.z) > ARENA.r + 1.4 && Math.abs(x) > 3.4) return Math.max(0.8, d - 0.2);
+      if (z > GATE_Z && y < 6) for (const t of this.forest.trunks) if (Math.hypot(x - t.x, z - t.z) < t.r + 0.2 && t.r > 0.6) return Math.max(0.8, d - 0.2);
       if (y < 8.5) for (const b of this.boxes) if (b.on && b.tall && x > b.x0 - 0.25 && x < b.x1 + 0.25 && z > b.z0 - 0.25 && z < b.z1 + 0.25) return Math.max(0.8, d - 0.2);
     }
     return max;
@@ -578,7 +585,8 @@ export class World {
     this.yardGate.mesh.position.y += (this.yardGate.open * 5.6 - this.yardGate.mesh.position.y) * Math.min(1, dt * 1.3);
     this.yardGate.box.on = this.yardGate.open === 0;
     this.bossDoor.mesh.visible = this.bossDoor.box.on;
-    const fog = this.scene.fog as THREE.FogExp2, want = focus.z < HALL_END ? 0.012 : focus.z < GATE_Z ? 0.017 : 0.024;
+    const fog = this.scene.fog as THREE.FogExp2, want = focus.z < HALL_END ? 0.01 : focus.z < GATE_Z ? 0.013 : 0.015;
+    fog.color.lerp(this.haze.set(focus.z < HALL_END ? HAZE.arena : focus.z < GATE_Z ? HAZE.fort : HAZE.wood), Math.min(1, dt));
     fog.density += (want - fog.density) * Math.min(1, dt);
   }
 }

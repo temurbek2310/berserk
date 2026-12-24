@@ -129,7 +129,7 @@ export default function GameView() {
         </div>
       )}
 
-      {p === "loading" && !error && <div className="screen black"><p className="loading">Raising the moor</p></div>}
+      {p === "loading" && !error && <div className="screen black"><p className="loading">Waking the wood</p></div>}
       {error && <div className="screen black"><p className="prose">{error}</p></div>}
 
       {ui && p === "title" && (
