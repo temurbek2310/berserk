@@ -8,6 +8,7 @@ import { Input } from "./input";
 import { BOSS, CHARGE_AT, DODGE, FOES, HEAL, HEAVY, HURT, IGNITE, LIGHT, type BossMove, type FoeKind, type Move } from "./moves";
 import { lerpPose, sampleClip, type Key, type Pose } from "./rig";
 import { LINES, TAGS, type Line } from "./story";
+import { loadWick } from "./wick";
 import { ARENA, World, YARD_END, groundY } from "./world";
 
 export type Phase = "loading" | "title" | "intro" | "play" | "pause" | "dead" | "choice" | "end";
@@ -170,7 +171,10 @@ export class Game {
   }
 
   async init() {
-    await this.renderer.init();
+    const [wick] = await Promise.all([
+      loadWick().catch((e) => { console.warn("The Wick's model did not load; using the plain one.", e); return null; }),
+      this.renderer.init(),
+    ]);
     if (this.disposed) return;
     const R = this.renderer;
     R.toneMapping = THREE.ACESFilmicToneMapping;
@@ -181,7 +185,7 @@ export class Game {
     this.fx = new Particles(this.scene, 1100);
     this.trail = new Trail(this.scene);
     this.scene.add(this.lamp);
-    this.me = new Body(makeIlse(), this.scene, 0.34);
+    this.me = new Body(makeIlse(wick), this.scene, 0.34);
     this.boss = Object.assign(new Body(makeChandler(), this.scene, 1.15), { state: "hidden" as const, struck: false, cool: 1, phase: 1, step: 0 });
     this.spawnFoes(0);
 
