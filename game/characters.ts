@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { color, float, mix, normalView, positionWorld, smoothstep, time, uniform, vec3, vertexColor, mx_noise_float } from "three/tsl";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { AMBER, TEAL, flameGeo, flameMaterial } from "./fx";
+import type { Wick } from "./wick";
 import { REST, Rig, mkPose, type Pose, type RigSpec } from "./rig";
 
 const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -150,8 +151,29 @@ const marker = (to: THREE.Object3D, x: number, y: number, z: number) => {
   return o;
 };
 
+function plainWick(to: THREE.Object3D) {
+  const BRASS = 0xa8803c;
+  const steel = bodyMaterial(0, 0.42, 0.85);
+  const blade = new THREE.Shape();
+  blade.moveTo(-0.03, 0); blade.lineTo(0.05, 0.02);
+  blade.quadraticCurveTo(0.13, 0.3, 0.02, 0.72);
+  blade.quadraticCurveTo(-0.015, 0.4, -0.035, 0.12); blade.lineTo(-0.03, 0);
+  const bg = new THREE.ExtrudeGeometry(blade, { depth: 0.012, bevelEnabled: true, bevelSize: 0.008, bevelThickness: 0.006, bevelSegments: 1, steps: 1 });
+  attach(to, steel.mat, [
+    part(cyl(0.017, 0.019, 1.75, 8), { c: 0x3a2a1e, r: [Math.PI / 2, 0, 0], p: [0, 0, 0.02] }),
+    part(bg, { c: 0xb9c2c4, r: [Math.PI / 2, 0, Math.PI / 2], p: [0, 0.0, 1.08] }),
+    part(new THREE.ConeGeometry(0.03, 0.14, 6), { c: 0x8a8f90, r: [-Math.PI / 2, 0, 0], p: [0, 0, -0.92] }),
+    ...[0.86, 1.07].map((z) => part(new THREE.TorusGeometry(0.052, 0.009, 6, 12), { c: BRASS, p: [0, 0, z] })),
+    ...[0, 1, 2, 3, 4].map((i) => part(cyl(0.005, 0.005, 0.21, 5), {
+      c: BRASS, r: [Math.PI / 2, 0, 0], p: [Math.cos(i * 1.257) * 0.052, Math.sin(i * 1.257) * 0.052, 0.965],
+    })),
+  ]);
+  return steel.heat;
+}
+
 // ---------- Ilse Corrow, last warden of Fort Carrow ----------
-export function makeIlse(): Actor {
+/** Without the modelled `wick`, she carries a plain one built from simple shapes. */
+export function makeIlse(wick: Wick | null = null): Actor {
   const spec: RigSpec = {
     thigh: 0.44, shin: 0.43, hipW: 0.1, ankle: 0.08, shoulderY: 0.46, shoulderW: 0.19, upper: 0.29, fore: 0.28,
     headY: 0.6, leftGrip: 0.36, weapon: true, stride: 0.44,
@@ -206,28 +228,15 @@ export function makeIlse(): Actor {
   const skirt = new Skirt(rig.torso, m, 0.74, 0.152, 0.36, OIL, 0.3);
 
   // The Wick: a warden's glaive with a caged lamp under the blade.
-  const steel = bodyMaterial(0, 0.42, 0.85);
-  const blade = new THREE.Shape();
-  blade.moveTo(-0.03, 0); blade.lineTo(0.05, 0.02);
-  blade.quadraticCurveTo(0.13, 0.3, 0.02, 0.72);
-  blade.quadraticCurveTo(-0.015, 0.4, -0.035, 0.12); blade.lineTo(-0.03, 0);
-  const bg = new THREE.ExtrudeGeometry(blade, { depth: 0.012, bevelEnabled: true, bevelSize: 0.008, bevelThickness: 0.006, bevelSegments: 1, steps: 1 });
-  attach(rig.weapon, steel.mat, [
-    part(cyl(0.017, 0.019, 1.75, 8), { c: 0x3a2a1e, r: [Math.PI / 2, 0, 0], p: [0, 0, 0.02] }),
-    part(bg, { c: 0xb9c2c4, r: [Math.PI / 2, 0, Math.PI / 2], p: [0, 0.0, 1.08] }),
-    part(new THREE.ConeGeometry(0.03, 0.14, 6), { c: 0x8a8f90, r: [-Math.PI / 2, 0, 0], p: [0, 0, -0.92] }),
-    ...[0.86, 1.07].map((z) => part(new THREE.TorusGeometry(0.052, 0.009, 6, 12), { c: BRASS, p: [0, 0, z] })),
-    ...[0, 1, 2, 3, 4].map((i) => part(cyl(0.005, 0.005, 0.21, 5), {
-      c: BRASS, r: [Math.PI / 2, 0, 0], p: [Math.cos(i * 1.257) * 0.052, Math.sin(i * 1.257) * 0.052, 0.965],
-    })),
-  ]);
-  const lamp = marker(rig.weapon, 0, 0, 0.965);
-  const f = flame(lamp, tealFlame, 0.085, 0, -0.05, 0);
+  const heat = wick ? wick.heat : plainWick(rig.weapon);
+  if (wick) rig.weapon.add(wick.root);
+  const lamp = marker(rig.weapon, 0, 0, wick ? wick.lamp : 0.965);
+  const f = flame(lamp, tealFlame, wick ? 0.06 : 0.085, 0, wick ? -0.03 : -0.05, 0);
 
   const base = mkPose({ wx: -0.17, wy: 0.13, wz: 0.2, yaw: 0.62, pit: 0.42, ty: -0.28, st: 0.13 });
   return {
-    rig, mats: M, base, height: 1.75, skirt, tip: marker(rig.weapon, 0, 0, 1.8), mid: marker(rig.weapon, 0, 0, 1.0), flames: [f],
-    extra: () => { steel.heat.value = M.wax.value * 0.8; f.material = M.wax.value > 0.5 ? amberFlame : tealFlame; },
+    rig, mats: M, base, height: 1.75, skirt, tip: marker(rig.weapon, 0, 0, wick ? wick.tip : 1.8), mid: marker(rig.weapon, 0, 0, wick ? wick.lamp : 1.0), flames: [f],
+    extra: () => { heat.value = M.wax.value * 0.8; f.material = M.wax.value > 0.5 ? amberFlame : tealFlame; },
   };
 }
 
